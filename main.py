@@ -154,21 +154,21 @@ def main():
                     print(f"\nFinal Text: {text}")
                     cmd = parse_command(text)
 
-                    if text == "read":
+                    if cmd == "read":
                         dispatch_new_task(make_task("read"))
-                    elif text == "see":
+                    elif cmd == "see":
                         dispatch_new_task(make_task("see"))
-                    elif text == "question":
+                    elif cmd == "question":
                         cancel_current_task.set()
                         stop_speaking()
                         question_rec = KaldiRecognizer(model, SAMPLE_RATE)  # no grammar
                         listen_from = now + QUESTION_MUTE_S
                         question_deadline = listen_from + QUESTION_TIMEOUT_S
                         speak("Go ahead.", force=True)
-                    elif text == "forget":
+                    elif cmd == "forget":
                         memory.clear()
                         speak("Memory cleared.", force=True)
-                    elif text == "stop":
+                    elif cmd == "stop":
                         cancel_current_task.set()
                         stop_speaking()
                 else:
