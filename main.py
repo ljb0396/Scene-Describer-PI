@@ -6,7 +6,7 @@ import time
 import numpy as np
 from vosk import KaldiRecognizer, Model
 
-from tts import speak, stop_speaking
+from tts import speak, stop_speaking, ping
 from vision_tasks import make_task
 import memory
 
@@ -62,19 +62,6 @@ def dispatch_new_task(task_function):
     threading.Thread(target=_switch, args=(task_function,), daemon=True).start()
 
 
-
-def parse_command(text):
-    """'[unk] [unk] question' -> 'question'. Returns None if ambiguous."""
-    words = text.split()
-    found = {w for w in words if w in grammar}
-    if "stop" in found:                          # always honor stop
-        return "stop"
-    if len(found) != 1:                          # none, or e.g. "read see"
-        return None
-    if sum(w == "[unk]" for w in words) > 2:     # long ramble that happens to contain a command
-        return None
-    return found.pop()
-
 def main():
     import signal
     signal.signal(signal.SIGTERM, signal.default_int_handler)   # SIGTERM now raises KeyboardInterrupt
@@ -126,6 +113,12 @@ def main():
 
             if data:
                 packet_count += 1
+                if last_packet_time is None:
+                    print(f"\n[ESP32] audio connected from {addr}")
+                    ping("connected")
+                elif warned_no_data:                  # gap longer than NO_DATA_TIMEOUT
+                    print(f"\n[ESP32] audio reconnected from {addr}")
+                    ping("connected")
                 last_packet_time = now
                 warned_no_data = False
 
@@ -152,23 +145,22 @@ def main():
                 if recognizer.AcceptWaveform(data):
                     text = json.loads(recognizer.Result()).get("text", "")
                     print(f"\nFinal Text: {text}")
-                    cmd = parse_command(text)
 
-                    if cmd == "read":
+                    if text == "read":
                         dispatch_new_task(make_task("read"))
-                    elif cmd == "see":
+                    elif text == "see":
                         dispatch_new_task(make_task("see"))
-                    elif cmd == "question":
+                    elif text == "question":
                         cancel_current_task.set()
                         stop_speaking()
                         question_rec = KaldiRecognizer(model, SAMPLE_RATE)  # no grammar
                         listen_from = now + QUESTION_MUTE_S
                         question_deadline = listen_from + QUESTION_TIMEOUT_S
                         speak("Go ahead.", force=True)
-                    elif cmd == "forget":
+                    elif text == "forget":
                         memory.clear()
                         speak("Memory cleared.", force=True)
-                    elif cmd == "stop":
+                    elif text == "stop":
                         cancel_current_task.set()
                         stop_speaking()
                 else:
@@ -185,6 +177,7 @@ def main():
                     print(f"\n[WARN] No audio received for {NO_DATA_TIMEOUT:.0f}s "
                           f"(last packet at {time.strftime('%H:%M:%S', time.localtime(last_packet_time))}). "
                           f"ESP32 may have stopped streaming.")
+                    ping("lost")
                     warned_no_data = True
 
     except KeyboardInterrupt:

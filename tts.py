@@ -28,6 +28,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -45,6 +47,8 @@ PLAYER_CMD = os.environ.get("TTS_PLAYER_CMD", "")
 ESPEAK_VOICE_WANTED = os.environ.get("TTS_VOICE", "en-us")
 SPEED = os.environ.get("TTS_SPEED", "160")
 AMPLITUDE = os.environ.get("TTS_AMPLITUDE", "100")
+# Piper speaking speed: below 1.0 is faster (0.85 is a good start), above 1.0 is slower.
+LENGTH_SCALE = os.environ.get("TTS_LENGTH_SCALE", "1.0")
 
 _procs = []          # child processes of the utterance being spoken (last one = the player)
 _last_text = ""
@@ -116,7 +120,8 @@ def _aplay_cmd():
 
 def _start_piper(text):
     """Start piper -> aplay for one utterance. Returns [piper, aplay]."""
-    piper = subprocess.Popen([PIPER_BIN, "--model", PIPER_MODEL, "--output-raw"],
+    piper = subprocess.Popen([PIPER_BIN, "--model", PIPER_MODEL, "--output-raw",
+                              "--length_scale", LENGTH_SCALE],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL)
     try:
@@ -185,6 +190,60 @@ def stop_speaking():
     global _procs
     _kill(_procs)
     _procs = []
+
+
+# Short tones, as (frequency_hz, seconds) notes. Rising = good news, falling = lost.
+PINGS = {
+    "connected": [(660, 0.12), (880, 0.16)],
+    "lost": [(880, 0.12), (520, 0.16)],
+}
+PING_VOLUME = float(os.environ.get("PING_VOLUME", "0.6"))              # 0.0 - 1.0
+# USB and Bluetooth speakers often swallow the first ~0.3 s after sitting idle, so a
+# ping starts with silence. Raise PING_LEAD_MS if it is still cut off.
+PING_LEAD_S = float(os.environ.get("PING_LEAD_MS", "300")) / 1000
+
+
+def _tone_bytes(notes, rate, volume=PING_VOLUME):
+    import numpy as np
+    chunks = [np.zeros(int(rate * PING_LEAD_S), np.int16)]               # lead-in silence
+    for freq, secs in notes:
+        t = np.linspace(0, secs, int(rate * secs), endpoint=False)
+        wave = np.sin(2 * np.pi * freq * t)
+        fade = min(len(wave) // 4, 200)                                  # avoid clicks
+        if fade:
+            ramp = np.linspace(0, 1, fade)
+            wave[:fade] *= ramp
+            wave[-fade:] *= ramp[::-1]
+        chunks.append((wave * volume * 32767).astype(np.int16))
+    chunks.append(np.zeros(int(rate * 0.1), np.int16))                   # tail, so the end isn't clipped
+    return np.concatenate(chunks).tobytes()
+
+
+def ping(kind="connected"):
+    """Play a short tone ("connected" or "lost") without blocking the caller.
+
+    Waits (up to 5 s) for any speech in progress to finish instead of cutting it
+    off, and uses the same player as speech (TTS_ALSA_DEVICE / TTS_PLAYER_CMD).
+    Linux only; silently does nothing elsewhere. Player errors are printed."""
+    if not IS_LINUX or kind not in PINGS:
+        return
+
+    def _play():
+        try:
+            print(f"[TTS] ping: {kind}")
+            deadline = time.monotonic() + 5
+            while _busy() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            data = _tone_bytes(PINGS[kind], _sample_rate())
+            player = subprocess.Popen(_aplay_cmd(), stdin=subprocess.PIPE,
+                                      stderr=subprocess.PIPE)
+            _, err = player.communicate(data)
+            if player.returncode:
+                print(f"[TTS] ping player failed: {err.decode(errors='replace').strip()}")
+        except Exception as e:
+            print(f"[TTS] ping failed: {e}")
+
+    threading.Thread(target=_play, daemon=True).start()
 
 
 def warm_up():

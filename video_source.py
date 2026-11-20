@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 import requests
 
-DEFAULT_ESP_URL = "http://192.168.4.1/stream"
+DEFAULT_ESP_URL = "http://10.42.0.118/stream"
 
 # The OV3660 module may be mounted inverted. VIDEO_ROTATE = 0/90/180/270
 # (degrees clockwise) corrects it in software for every consumer.
@@ -27,7 +27,7 @@ _ROTATE_CODES = {
 
 
 def apply_rotation(frame):
-    code = _ROTATE_CODES.get(int(os.environ.get("VIDEO_ROTATE", "0")))
+    code = _ROTATE_CODES.get(int(os.environ.get("VIDEO_ROTATE", "90")))
     return frame if code is None else cv2.rotate(frame, code)
 
 

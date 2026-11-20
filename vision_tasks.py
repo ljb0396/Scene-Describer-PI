@@ -1,4 +1,5 @@
 import logging
+import time
 
 import vision_router
 from tts import speak
@@ -17,6 +18,7 @@ def grab_frame(cap, timeout=5):
 
 def make_task(kind, question=None):
     def run(cancel):
+        t0 = time.monotonic()
         cap = None
         try:
             try:
@@ -28,6 +30,7 @@ def make_task(kind, question=None):
             if not ok or frame is None:
                 speak("I can't get video right now.", force=True)
                 return
+            t_frame = time.monotonic()
 
             if kind == "see":
                 text, source = vision_router.describe(frame)
@@ -36,9 +39,12 @@ def make_task(kind, question=None):
             else:
                 text, source = vision_router.ask(frame, question)
 
+            t_answer = time.monotonic()
             if not cancel.is_set():
                 log.info("[%s via %s] %s", kind, source, text)
                 speak(text, force=True)
+                print(f"[timing] {kind} via {source}: camera {t_frame - t0:.1f}s, "
+                      f"answer {t_answer - t_frame:.1f}s, total before speech {t_answer - t0:.1f}s")
         except Exception:
             log.exception("task '%s' failed", kind)
             speak("Something went wrong.", force=True)

@@ -10,7 +10,7 @@ Keys:  c = send the current frame to the cloud model and show its reply
        q = quit
 
 Run from the project folder (same env vars as the main app):
-    VIDEO_SOURCE=http://<esp-ip>/stream python -m tools.live_preview
+    VIDEO_SOURCE=http://<esp-ip>/stream python live_preview.py
 
 No display (headless Pi)? It falls back to writing preview.jpg about once a
 second, which you can open over SSH/VNC, or run it on a laptop instead and
@@ -21,6 +21,11 @@ import base64
 import os
 import threading
 import time
+
+# OpenCV's bundled Qt has no Wayland plugin; on a Wayland desktop make it use
+# XWayland. Must be set before cv2 is imported.
+if os.environ.get("WAYLAND_DISPLAY") and "QT_QPA_PLATFORM" not in os.environ:
+    os.environ["QT_QPA_PLATFORM"] = "xcb"
 
 import cv2
 import numpy as np
@@ -94,9 +99,12 @@ def status_bar(width, lines):
 
 
 def main():
-    cap = open_video_source()
+    # Load YOLO BEFORE opening the stream: the ESP32 drops a connection that
+    # nobody reads from, and loading the model can take many seconds.
     print("Loading YOLO...")
     local_vision.preload()
+    cap = open_video_source()
+    failures = 0
 
     cloud = {"text": "", "busy": False}
 
@@ -115,12 +123,28 @@ def main():
 
     while True:
         try:
-            ok, frame = cap.read()
+            ok, frame = cap.read() if cap is not None else (False, None)
         except Exception:
             ok, frame = False, None
         if not ok or frame is None:
-            print("No frame; stopping.")
-            break
+            failures += 1
+            if failures > 3:
+                print("No frame after 3 reconnect attempts; stopping.")
+                break
+            print(f"No frame; reconnecting ({failures}/3)...")
+            try:
+                if cap is not None:
+                    cap.release()
+            except Exception:
+                pass
+            time.sleep(1)
+            try:
+                cap = open_video_source()
+            except Exception as e:
+                print(f"Reconnect failed: {e}")
+                cap = None
+            continue
+        failures = 0
 
         if frame_no % DETECT_EVERY == 0:
             dets = detect_boxes(frame)
@@ -163,7 +187,8 @@ def main():
         if key == ord("c") and not cloud["busy"]:
             threading.Thread(target=ask_cloud, args=(frame.copy(),), daemon=True).start()
 
-    cap.release()
+    if cap is not None:
+        cap.release()
     cv2.destroyAllWindows()
 
 
