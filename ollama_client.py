@@ -59,7 +59,7 @@ MEMORY_NOTE = (
     "latest image shows what is in front of the person now; things may have "
     "moved or gone. Never describe a hazard from an earlier answer as if it is "
     "still there. If asked about something you cannot see in the latest image, "
-    "say you cannot see it now."
+    "say you cannot see it now"
 )
 
 
