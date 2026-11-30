@@ -53,9 +53,13 @@ LENGTH_SCALE = os.environ.get("TTS_LENGTH_SCALE", "1.0")
 _procs = []          # child processes of the utterance being spoken (last one = the player)
 _last_text = ""
 
-
 def _missing_for_piper():
-    """List what is missing for Piper; an empty list means it can be used."""
+    """Checks for missing binaries, model files, or audio players required by Piper.
+
+    Returns:
+        list[str]: Descriptions of missing components. An empty list indicates Piper
+            is ready to run.
+    """
     missing = []
     if not (os.path.isfile(PIPER_BIN) and os.access(PIPER_BIN, os.X_OK)):
         missing.append(f"program {PIPER_BIN}")
@@ -73,6 +77,11 @@ def _missing_for_piper():
 
 
 def _pick_espeak_voice():
+    """Selects a valid `espeak-ng` voice, falling back to `"en-us"` if MBROLA is missing.
+
+    Returns:
+        str: Valid `espeak-ng` voice identifier.
+    """
     wanted = ESPEAK_VOICE_WANTED
     if wanted.startswith("mb-"):                             # MBROLA voices need extra packages
         name = wanted[3:]
@@ -83,6 +92,11 @@ def _pick_espeak_voice():
 
 
 def _sample_rate():
+    """Reads the target audio sample rate (Hz) from the Piper voice JSON config.
+
+    Returns:
+        int: Sample rate in Hz (defaults to `22050` if the config cannot be read).
+    """
     try:
         with open(PIPER_MODEL + ".json") as f:
             return int(json.load(f)["audio"]["sample_rate"])
@@ -91,6 +105,11 @@ def _sample_rate():
 
 
 def _choose_engine():
+    """Selects the active TTS backend based on OS, `TTS_ENGINE`, and installed dependencies.
+
+    Returns:
+        str: One of `"piper"`, `"espeak"`, or `"pyttsx3"`.
+    """
     if not IS_LINUX:
         return "pyttsx3"
     want = os.environ.get("TTS_ENGINE", "auto").lower()
@@ -110,6 +129,11 @@ if ENGINE == "piper":
 
 
 def _aplay_cmd():
+    """Builds the raw PCM audio playback command for `aplay` or `TTS_PLAYER_CMD`.
+
+    Returns:
+        list[str]: Command and arguments to play mono 16-bit little-endian raw audio.
+    """
     if PLAYER_CMD:
         return shlex.split(PLAYER_CMD.format(rate=_sample_rate()))
     cmd = ["aplay", "-q", "-t", "raw", "-r", str(_sample_rate()), "-f", "S16_LE", "-c", "1"]
@@ -119,7 +143,14 @@ def _aplay_cmd():
 
 
 def _start_piper(text):
-    """Start piper -> aplay for one utterance. Returns [piper, aplay]."""
+    """Starts a piped `piper -> aplay` subprocess chain for a single utterance.
+
+    Args:
+        text (str): Normalized text string to synthesize.
+
+    Returns:
+        list[subprocess.Popen]: `[piper_proc, player_proc]` handles.
+    """
     piper = subprocess.Popen([PIPER_BIN, "--model", PIPER_MODEL, "--output-raw",
                               "--length_scale", LENGTH_SCALE],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -140,6 +171,14 @@ def _start_piper(text):
 
 
 def _start(text):
+    """Spawns the configured TTS engine subprocess(es) to speak `text`.
+
+    Args:
+        text (str): Text to speak aloud.
+
+    Returns:
+        list[subprocess.Popen]: Active subprocess handles for the utterance.
+    """
     if ENGINE == "piper":
         return _start_piper(text)
     if ENGINE == "espeak":
@@ -153,6 +192,11 @@ def _start(text):
 
 
 def _kill(procs):
+    """Gracefully terminates running TTS subprocesses, force-killing after 1 second.
+
+    Args:
+        procs (list[subprocess.Popen]): Subprocess handles to stop.
+    """
     for p in procs:
         if p.poll() is None:
             p.terminate()
@@ -164,12 +208,25 @@ def _kill(procs):
 
 
 def _busy():
+    """Checks whether the active TTS playback process is still running.
+
+    Returns:
+        bool: True if speech is currently playing, False otherwise.
+    """
     return bool(_procs) and _procs[-1].poll() is None
 
 
 def speak(text, force=False):
-    """Say `text`. Ignores empty text, repeats, and anything said while still
-    talking, unless force=True (which interrupts the current speech)."""
+    """Speaks `text` asynchronously using the active TTS engine.
+
+    Ignores empty strings, immediate duplicate utterances, and calls made while
+    speech is already playing unless `force=True`.
+
+    Args:
+        text (str): Message to speak aloud.
+        force (bool, optional): If True, interrupts ongoing speech and bypasses
+            duplicate-text suppression. Defaults to False.
+    """
     global _procs, _last_text
     text = text.strip()
     if not text or (text == _last_text and not force):
@@ -187,6 +244,7 @@ def speak(text, force=False):
 
 
 def stop_speaking():
+    """Immediately stops any ongoing speech playback and clears active process handles."""
     global _procs
     _kill(_procs)
     _procs = []
@@ -204,6 +262,20 @@ PING_LEAD_S = float(os.environ.get("PING_LEAD_MS", "300")) / 1000
 
 
 def _tone_bytes(notes, rate, volume=PING_VOLUME):
+    """Synthesizes raw 16-bit mono PCM sine-wave tones with fade ramps and padding.
+
+    Includes lead-in silence (`PING_LEAD_S`) to wake idle USB/Bluetooth speakers and
+    linear fade-in/out ramps to eliminate audio clicks.
+
+    Args:
+        notes (list[tuple[float, float]]): Sequence of `(frequency_hz, duration_s)` pairs.
+        rate (int): Audio sample rate in Hz.
+        volume (float, optional): Amplitude scaling factor from `0.0` to `1.0`.
+            Defaults to `PING_VOLUME`.
+
+    Returns:
+        bytes: Raw `S16_LE` mono PCM audio buffer ready for `aplay`.
+    """
     import numpy as np
     chunks = [np.zeros(int(rate * PING_LEAD_S), np.int16)]               # lead-in silence
     for freq, secs in notes:
@@ -220,11 +292,15 @@ def _tone_bytes(notes, rate, volume=PING_VOLUME):
 
 
 def ping(kind="connected"):
-    """Play a short tone ("connected" or "lost") without blocking the caller.
+    """Plays a non-blocking status tone (`"connected"` or `"lost"`) on Linux.
 
-    Waits (up to 5 s) for any speech in progress to finish instead of cutting it
-    off, and uses the same player as speech (TTS_ALSA_DEVICE / TTS_PLAYER_CMD).
-    Linux only; silently does nothing elsewhere. Player errors are printed."""
+    Waits up to 5 seconds in a background daemon thread for active speech to finish
+    before playing the tone through `_aplay_cmd()`.
+
+    Args:
+        kind (str, optional): Key in `PINGS` (`"connected"` or `"lost"`).
+            Defaults to `"connected"`.
+    """
     if not IS_LINUX or kind not in PINGS:
         return
 
@@ -247,9 +323,11 @@ def ping(kind="connected"):
 
 
 def warm_up():
-    """Optional: call once at startup (in a background thread). Loads Piper and its
-    voice once so the operating system caches the files, making the first real
-    answer start sooner. Produces no sound."""
+    """Pre-warms the Piper binary and voice model in OS page cache without playing audio.
+
+    Intended to be called once at startup (typically in a background thread) so the
+    first spoken response starts with minimal latency.
+    """
     if ENGINE != "piper":
         return
     try:

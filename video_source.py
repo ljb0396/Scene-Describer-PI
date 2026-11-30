@@ -27,17 +27,48 @@ _ROTATE_CODES = {
 
 
 def apply_rotation(frame):
+    """Rotates an image frame according to the `VIDEO_ROTATE` environment variable.
+
+    Reads `VIDEO_ROTATE` (in degrees, e.g., 90, 180, 270; defaults to 90) and maps it
+    via `_ROTATE_CODES` to an OpenCV rotation flag.
+
+    Args:
+        frame (np.ndarray): Input BGR image frame with shape (H, W, 3).
+
+    Returns:
+        np.ndarray: Rotated image frame, or the original frame unchanged if rotation
+            is 0 or unrecognized.
+    """
     code = _ROTATE_CODES.get(int(os.environ.get("VIDEO_ROTATE", "90")))
     return frame if code is None else cv2.rotate(frame, code)
 
 
 class MJPEGStream:
-    """Minimal MJPEG reader with a cv2.VideoCapture-ish interface.
+    """Minimal HTTP MJPEG stream reader exposing a `cv2.VideoCapture`-compatible interface.
 
-    Only the bits the preview scripts need: isOpened(), read(), release().
+    Streams raw bytes over HTTP, extracts complete JPEG frames using SOI (`0xFFD8`) and
+    EOI (`0xFFD9`) markers, decodes them with OpenCV, and applies `apply_rotation()`.
+
+    Attributes:
+        url (str): HTTP(S) URL of the MJPEG video stream.
+        timeout (float | tuple[float, float]): Connection/read timeout in seconds.
+        chunk_size (int): Number of bytes read per stream iteration.
     """
 
     def __init__(self, url, timeout=5, chunk_size=4096):
+        """Initializes and opens the MJPEG HTTP stream.
+
+        Args:
+            url (str): HTTP(S) endpoint serving an MJPEG stream (e.g., ESP32-CAM).
+            timeout (float | tuple[float, float], optional): Request timeout in seconds.
+                Defaults to 5.
+            chunk_size (int, optional): Byte chunk size when iterating stream content.
+                Defaults to 4096.
+
+        Raises:
+            requests.RequestException: If the initial HTTP connection fails or returns
+                an error status code.
+        """
         self.url = url
         self.timeout = timeout
         self.chunk_size = chunk_size
@@ -47,6 +78,7 @@ class MJPEGStream:
         self._open()
 
     def _open(self):
+        """Establishes the streaming HTTP GET request and initializes the chunk iterator."""
         self._resp = requests.get(self.url, stream=True, timeout=self.timeout)
         self._resp.raise_for_status()
         self._chunks = self._resp.iter_content(chunk_size=self.chunk_size)
@@ -55,6 +87,12 @@ class MJPEGStream:
         return self._resp is not None
 
     def read(self):
+        """Reads, decodes, and rotates the next available JPEG frame from the stream.
+
+        Returns:
+            tuple[bool, np.ndarray | None]: `(True, frame)` on success, or `(False, None)`
+                if the stream ends or encounters a network error.
+        """
         while True:
             start = self._buf.find(b"\xff\xd8")
             end = self._buf.find(b"\xff\xd9", start + 2) if start != -1 else -1
